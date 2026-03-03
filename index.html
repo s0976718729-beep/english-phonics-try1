@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>English Phonics Lookup</title>
+  <style>
+    body { font-family: Arial; text-align: center; background: #f5f7ff; }
+    .container{
+      background:#fff; width:min(560px, 92vw);
+      margin:40px auto; padding:20px;
+      border-radius:18px; box-shadow:0 10px 25px rgba(0,0,0,.12);
+    }
+    input{ padding:10px; width:72%; border-radius:10px; border:1px solid #ccc; }
+    button{
+      padding:10px 14px; margin:8px 4px; border-radius:10px; border:none;
+      cursor:pointer; background:#4CAF50; color:#fff; font-weight:bold;
+    }
+    button:hover{ filter:brightness(.96); }
+    .muted{ color:#666; font-size:14px; }
+    .card{ text-align:left; background:#fafbff; border:1px solid #eef; padding:12px; border-radius:12px; margin-top:12px; }
+    .row{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .tag{ background:#eef2ff; padding:4px 8px; border-radius:999px; font-size:13px; }
+    .err{ color:#c62828; font-weight:bold; }
+    audio{ width:100%; margin-top:8px; }
+    ul{ margin:8px 0 0 18px; }
+    .grid{
+      display:grid;
+      grid-template-columns: 1fr;
+      gap:10px;
+      margin-top:10px;
+    }
+    @media (min-width: 560px){
+      .grid{ grid-template-columns: 1fr 1fr; }
+    }
+    .box{
+      background:#fff;
+      border:1px solid #eef;
+      border-radius:12px;
+      padding:10px;
+    }
+    .box h3{ margin:0 0 6px 0; font-size:16px; }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h1>🔎 自然發音查詢（Phonics）</h1>
+    <p class="muted">輸入單字 → 顯示 Phonics 提示 + 發音延伸單字（不顯示英文解釋）。</p>
+
+    <input id="wordInput" placeholder="e.g. establish" />
+    <div>
+      <button id="lookupBtn">查詢</button>
+      <button id="speakBtn">🔊 朗讀備用</button>
+    </div>
+
+    <div id="status" class="muted"></div>
+    <div id="result" class="card" style="display:none;"></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+$("lookupBtn").addEventListener("click", lookup);
+$("speakBtn").addEventListener("click", speakFallback);
+$("wordInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") lookup();
+});
+
+async function lookup() {
+  const word = $("wordInput").value.trim().toLowerCase();
+  $("result").style.display = "none";
+  $("result").innerHTML = "";
+  if (!word) { $("status").textContent = "請先輸入單字"; return; }
+
+  $("status").textContent = "查詢中…";
+
+  // 1) 自然發音提示（本地規則推斷，不靠字典）
+  const phonicsTips = getPhonicsTips(word);
+
+  try {
+    // 2) 取得 IPA / 音檔（如果有）
+    const dictUrl = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`;
+    const dictRes = await fetch(dictUrl);
+    let ipaList = [];
+    let audioUrl = "";
+
+    if (dictRes.ok) {
+      const dictData = await dictRes.json();
+      const entry = dictData[0] || {};
+      const phonetics = Array.isArray(entry.phonetics) ? entry.phonetics : [];
+      ipaList = phonetics.map(p => p.text).filter(Boolean);
+
+      const foundAudio = phonetics.find(p => p.audio && p.audio.trim());
+      audioUrl = foundAudio ? foundAudio.audio : "";
+    }
+
+    // 3) 發音延伸單字（用 Datamuse：sounds like）
+    // sl = sounds like，回來的是「近似發音」的字
+    // 再加 rel_sp = spelling pattern（拼字相近）當補充
+    const [soundLike, spellLike] = await Promise.all([
+      fetchDatamuse(`https://api.datamuse.com/words?sl=${encodeURIComponent(word)}&max=14`),
+      fetchDatamuse(`https://api.datamuse.com/words?rel_sp=${encodeURIComponent(word)}*&max=10`)
+    ]);
+
+    const soundLikeWords = soundLike.map(x => x.word).filter(w => w && w !== word);
+    const spellLikeWords = spellLike.map(x => x.word).filter(w => w && w !== word);
+
+    // 組合顯示
+    let html = `
+      <div class="row">
+        <h2 style="margin:0;">${escapeHtml(word)}</h2>
+        ${ipaList.slice(0,2).map(ipa => `<span class="tag">${escapeHtml(ipa)}</span>`).join("")}
+      </div>
+      <div class="muted">提示：音檔/IPA 來自線上字典；自然發音提示由拼字規則推斷。</div>
+    `;
+
+    if (audioUrl) {
+      html += `
+        <div style="margin-top:10px;">
+          <div class="muted">🔊 發音音檔：</div>
+          <audio controls src="${audioUrl}"></audio>
+        </div>
+      `;
+    } else {
+      html += `<div class="muted" style="margin-top:10px;">（此單字可能沒有提供音檔，你可按「朗讀備用」）</div>`;
+    }
+
+    html += `<div class="grid">`;
+
+    // 左：自然發音提示
+    html += `
+      <div class="box">
+        <h3>🔤 自然發音提示（Phonics）</h3>
+        ${renderTips(phonicsTips)}
+        <div class="muted" style="margin-top:6px;">（這是規則提示，不等於唯一正確讀法；之後可再精緻化。）</div>
+      </div>
+    `;
+
+    // 右：發音延伸單字
+    html += `
+      <div class="box">
+        <h3>🌱 發音延伸單字</h3>
+        <div class="muted">同/近似發音（sounds like）：</div>
+        ${renderWordChips(soundLikeWords.slice(0,12))}
+        <hr style="border:none;border-top:1px solid #eef;margin:10px 0;">
+        <div class="muted">拼字相近（spelling pattern）：</div>
+        ${renderWordChips(spellLikeWords.slice(0,12))}
+      </div>
+    `;
+
+    html += `</div>`;
+
+    $("result").innerHTML = html;
+    $("result").style.display = "block";
+    $("status").textContent = "";
+
+  } catch (err) {
+    $("status").innerHTML = `<span class="err">查詢失敗</span>：可能是網路或 API 暫時不可用`;
+    console.error(err);
+  }
+}
+
+// ---- Phonics 規則提示（簡化版：先能用，再慢慢做準） ----
+function getPhonicsTips(word){
+  const tips = [];
+
+  // 1) 估音節（很粗略：用母音群數）
+  const vowelGroups = (word.match(/[aeiouy]+/g) || []).length;
+  if (vowelGroups >= 2) tips.push(`可能是多音節字（約 ${vowelGroups} 個母音群）→ 先試著分音節慢慢拼讀。`);
+
+  // 2) 常見字尾
+  if (/tion$/.test(word)) tips.push(`結尾 "tion" 常讀 /shən/（像: station, action）。`);
+  if (/sion$/.test(word)) tips.push(`結尾 "sion" 常讀 /zhən/ 或 /shən/（像: vision, mission）。`);
+  if (/ture$/.test(word)) tips.push(`結尾 "ture" 常像 /chər/（像: picture）。`);
+  if (/ed$/.test(word)) tips.push(`結尾 "ed" 可能讀 /t/ /d/ 或 /ɪd/（依前一個音判斷）。`);
+  if (/ing$/.test(word)) tips.push(`結尾 "ing" 常讀 /ing/（注意 ng /ŋ/ 音）。`);
+
+  // 3) magic e（a_e / i_e / o_e / u_e / e_e）
+  if (/[aeiou]e$/.test(word) && word.length >= 3) tips.push(`結尾 e 可能是「魔法 e」（silent e）→ 前面的母音可能變長音。`);
+
+  // 4) 母音組合（vowel teams）
+  if (/ai|ay/.test(word)) tips.push(`看到 "ai/ay" 常讀長音 A（/eɪ/）。`);
+  if (/ee|ea/.test(word)) tips.push(`看到 "ee/ea" 常讀長音 E（/iː/），但 "ea" 也可能是 /ɛ/（要看單字）。`);
+  if (/oa|ow/.test(word)) tips.push(`看到 "oa/ow" 常讀長音 O（/oʊ/），但 "ow" 也可能是 /aʊ/（像 cow）。`);
+  if (/oo/.test(word)) tips.push(`看到 "oo" 可能是 /uː/（food）或 /ʊ/（book）。`);
+
+  // 5) r-controlled vowels
+  if (/ar/.test(word)) tips.push(`看到 "ar" 常是 r 控制母音 → /ɑr/（car）。`);
+  if (/or/.test(word)) tips.push(`看到 "or" 常是 r 控制母音 → /ɔr/（fork）。`);
+  if (/er|ir|ur/.test(word)) tips.push(`看到 "er/ir/ur" 常是 r 控制母音 → /ɜr/（her, bird, turn）。`);
+
+  // 6) 子音組合（digraphs）
+  if (/sh/.test(word)) tips.push(`"sh" 常讀 /ʃ/（sh-）。`);
+  if (/ch/.test(word)) tips.push(`"ch" 常讀 /tʃ/（ch-），但少數字讀 /k/（如 chorus）。`);
+  if (/th/.test(word)) tips.push(`"th" 可能是清音 /θ/（think）或濁音 /ð/（this）。`);
+  if (/ph/.test(word)) tips.push(`"ph" 常讀 /f/（phone）。`);
+  if (/ck/.test(word)) tips.push(`"ck" 常讀 /k/（back）。`);
+  if (/ng/.test(word)) tips.push(`"ng" 常讀鼻音 /ŋ/（sing）。`);
+
+  // 7) 常見前綴（幫助分段）
+  if (/^(re|un|dis|pre|mis|sub|inter|trans)/.test(word)) tips.push(`可能含常見前綴（re-/un-/dis-/pre-/mis-/sub-/inter-/trans-）→ 可以先拆前綴再讀。`);
+
+  // 沒匹配到也要給基本提示
+  if (tips.length === 0) tips.push(`先找母音（a/e/i/o/u/y）→ 依規則判斷是短音/長音，再把子音拼起來。`);
+
+  return tips;
+}
+
+// ---- Datamuse ----
+async function fetchDatamuse(url){
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Array.isArray(data) ? data : [];
+}
+
+// ---- UI helpers ----
+function renderTips(tips){
+  return `<ul>${tips.map(t => `<li>${escapeHtml(t)}</li>`).join("")}</ul>`;
+}
+
+function renderWordChips(words){
+  if (!words || words.length === 0) return `<div class="muted">（暫時找不到延伸單字）</div>`;
+  return `<div class="row">${words.map(w => `
+    <span class="tag" style="cursor:pointer" onclick="quickFill('${escapeJs(w)}')">${escapeHtml(w)}</span>
+  `).join("")}</div>
+  <div class="muted" style="margin-top:6px;">點上面的字可直接帶入查詢。</div>`;
+}
+
+function quickFill(w){
+  $("wordInput").value = w;
+  lookup();
+}
+
+// 備用朗讀：不需要 API
+function speakFallback() {
+  const word = $("wordInput").value.trim();
+  if (!word) { $("status").textContent = "請先輸入單字"; return; }
+  const u = new SpeechSynthesisUtterance(word);
+  u.lang = "en-US";
+  window.speechSynthesis.speak(u);
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[c]));
+}
+function escapeJs(s){
+  return String(s).replace(/\\/g,"\\\\").replace(/'/g,"\\'");
+}
+</script>
+</body>
+</html>
